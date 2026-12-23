@@ -32,7 +32,8 @@ def main() -> int:
         game_dir = stage / 'game'
         shutil.copytree(ROOT / 'game', game_dir, ignore=ignore)
         sys.path.insert(0, str(game_dir))
-        import pygame
+        from cube_client import require_pygame
+        pygame = require_pygame()
         pygame.init()
         import the_cube_beta_summer as game
         from cube_client import title_screen

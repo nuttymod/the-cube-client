@@ -565,7 +565,7 @@ class ClientIntegrationTests(unittest.TestCase):
         state = LauncherState(root=base, data_dir=base / 'launcher-data')
         screen = self.pygame.Surface((1100, 720)).convert()
         launcher = LauncherUI(state, screen)
-        for page in ('Home', 'Downloads', 'Settings', 'About'):
+        for page in ('Home', 'Mods', 'Studios', 'Downloads', 'Settings', 'About'):
             launcher.page = page
             launcher.render()
             self.assertGreater(len(set(self.pygame.image.tostring(screen, 'RGB')[::997])), 20, page)
@@ -624,6 +624,251 @@ class ClientIntegrationTests(unittest.TestCase):
             launcher.handle_click(play.center)
         self.assertFalse(launcher.running)
         self.assertEqual(state.status, 'Game started (PID 99). Press F8 in game for the mod menu.')
+
+
+    # ------------------------------------------------------------------ NuttyMod Loader mods, Studios, installer
+    def _mod_archive(self, root='nuttymod-loader-the-cube-beta-main'):
+        entries = {}
+
+        def add_catalog(slug, data):
+            entries[f'{root}/addons/catalog/{slug}.json'] = json.dumps(data).encode('utf-8')
+
+        add_catalog('fun-mode', {'name': 'fun mode', 'description': 'fun', 'version': '1.0.0',
+                                 'author': 'nuttyinc578', 'filePath': 'addons/packages/fun-mode/1-0-0/fun_mode.py'})
+        add_catalog('physicis3d-py', {'name': 'physicis3d .py', 'description': 'required file', 'version': '1.0.0',
+                                      'author': 'nuttyinc578',
+                                      'filePath': 'addons/packages/physicis3d-py/1-0-0/physics_3d.py'})
+        add_catalog('project-ortain', {'name': 'project ortain', 'description': 'archive', 'version': '1.0.0',
+                                       'author': 'nuttyinc065',
+                                       'filePath': 'addons/packages/project-ortain/1-0-0/ortain.7z'})
+        add_catalog('escape', {'name': 'escape', 'description': 'bad', 'version': '1.0.0', 'author': 'x',
+                               'filePath': 'addons/packages/escape/1-0-0/../../outside.py'})
+        entries[f'{root}/addons/packages/fun-mode/1-0-0/fun_mode.py'] = b'# fun mode\n'
+        entries[f'{root}/addons/packages/physicis3d-py/1-0-0/physics_3d.py'] = b'# physics 3d\n'
+        entries[f'{root}/addons/packages/project-ortain/1-0-0/ortain.7z'] = b'7z archive'
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, 'w') as bundle:
+            for name, data in entries.items():
+                bundle.writestr(name, data)
+        return buffer.getvalue()
+
+    def test_nuttymod_loader_catalog_installs_and_removes_addons(self):
+        from cube_client.mods import ARCHIVE_URL, ModManager, catalog_records, request
+        archive = self._mod_archive()
+        records = catalog_records(archive)
+        self.assertEqual([record['slug'] for record in records], ['fun-mode', 'physicis3d-py'])
+        fun = records[0]
+        self.assertEqual((fun['name'], fun['file'], fun['version']), ('fun mode', 'fun_mode.py', '1.0.0'))
+        self.assertEqual(fun['sha256'], hashlib.sha256(b'# fun mode\n').hexdigest())
+        self.assertTrue(fun['raw_url'].startswith('https://raw.githubusercontent.com/nuttyinc065/'))
+        with self.assertRaises(ValueError):
+            catalog_records(b'not a zip')
+        with self.assertRaises(ValueError):
+            request('https://example.com/nuttymod.zip')
+        with self.assertRaises(ValueError):
+            request('http://codeload.github.com/nuttyinc065/nuttymod-loader-the-cube-beta/zip/refs/heads/main')
+
+        base = Path(self.temp.name)
+        responses = {ARCHIVE_URL: archive, fun['raw_url']: b'# fun mode\n'}
+        manager = ModManager(base / 'data', opener=lambda url: io.BytesIO(responses[url]))
+        self.assertEqual(manager.cached(), [])
+        self.assertEqual(len(manager.fetch()), 2)
+        self.assertEqual(len(manager.cached()), 2)
+        addons = base / 'game' / 'addons'
+        progress = []
+        meta = manager.install(manager.cached()[0], addons, progress.append)
+        self.assertEqual((addons / 'fun_mode.py').read_bytes(), b'# fun mode\n')
+        self.assertEqual(manager.installed(addons)['fun-mode']['version'], '1.0.0')
+        self.assertEqual(meta['file'], 'fun_mode.py')
+        manager.install(manager.cached()[0], addons, progress.append)
+        self.assertTrue(any('already installed' in line for line in progress))
+        (addons / 'fun_mode.py').write_bytes(b'# hacked\n')
+        with self.assertRaisesRegex(ValueError, 'changed after install'):
+            manager.remove(addons, 'fun-mode')
+        (addons / 'fun_mode.py').write_bytes(b'# fun mode\n')
+        self.assertEqual(manager.remove(addons, 'fun-mode')['file'], 'fun_mode.py')
+        self.assertFalse((addons / 'fun_mode.py').exists())
+        self.assertEqual(manager.manifest(addons), {})
+        with self.assertRaisesRegex(ValueError, 'not installed'):
+            manager.remove(addons, 'fun-mode')
+        (addons / 'fun_mode.py').write_bytes(b'# user file\n')
+        with self.assertRaisesRegex(ValueError, 'already exists'):
+            manager.install(manager.cached()[0], addons)
+        self.assertEqual((addons / 'fun_mode.py').read_bytes(), b'# user file\n')
+        tampered = ModManager(base / 'tampered',
+                              opener=lambda url: io.BytesIO(archive if url == ARCHIVE_URL else b'# evil\n'))
+        tampered.fetch()
+        other = base / 'other-game' / 'addons'
+        with self.assertRaisesRegex(ValueError, 'verification failed'):
+            tampered.install(tampered.cached()[0], other)
+        self.assertFalse((other / 'fun_mode.py').exists())
+
+    def test_launcher_mods_studios_install_game_and_build_installer(self):
+        from cube_client.launcher import LauncherState
+        from cube_client.mods import ARCHIVE_URL, ModManager
+        base = Path(self.temp.name)
+        source = base / 'source'
+        source.mkdir()
+        game_dir = self._fake_game(source)
+        (game_dir / 'userdata').mkdir()
+        (game_dir / 'userdata' / 'settings.json').write_text('{}', encoding='utf-8')
+        for name in ('the_cube_client.py', 'cube_client_launcher.py', 'requirements.txt'):
+            (source / name).write_text('# client\n', encoding='utf-8')
+        (source / 'README.md').write_text('# readme\n', encoding='utf-8')
+        (source / 'licenses').mkdir()
+        (source / 'licenses' / 'MIT.txt').write_text('MIT', encoding='utf-8')
+        (source / 'cube_client').mkdir()
+        (source / 'cube_client' / '__init__.py').write_text('', encoding='utf-8')
+        state = LauncherState(root=source, data_dir=base / 'launcher-data')
+        self.assertTrue(state.game_ready())
+        self.assertIsNone(state.client_install())
+
+        archive = self._mod_archive()
+
+        def opener(url):
+            if url == ARCHIVE_URL:
+                return io.BytesIO(archive)
+            if url.endswith('fun_mode.py'):
+                return io.BytesIO(b'# fun mode\n')
+            raise AssertionError(url)
+
+        state.mods = ModManager(state.data_dir, opener=opener)
+        records = state.refresh_mods()
+        self.assertEqual([record['slug'] for record in records], ['fun-mode', 'physicis3d-py'])
+        self.assertEqual(state.selected_mod, 'fun-mode')
+        state.install_mod()
+        self.assertEqual((state.game_dir / 'addons' / 'fun_mode.py').read_bytes(), b'# fun mode\n')
+        self.assertIsNotNone(state.installed_mod('fun-mode'))
+        self.assertIn('installed in the game add-ons folder', state.status)
+        self.assertTrue(state.remove_mod('fun-mode'))
+        self.assertIsNone(state.installed_mod('fun-mode'))
+
+        meta = state.install_client_game()
+        installed = Path(meta['path'])
+        self.assertTrue((installed / 'the_cube_client.py').is_file())
+        self.assertTrue((installed / 'cube_client' / '__init__.py').is_file())
+        self.assertTrue((installed / 'game' / 'the_cube_beta_summer.py').is_file())
+        self.assertFalse((installed / 'game' / 'userdata' / 'settings.json').exists())
+        self.assertIsNotNone(state.client_install())
+        self.assertEqual(state.game_dir, (installed / 'game').resolve())
+        self.assertIn('installed to', state.status)
+        self.assertTrue(state.use_installed_game())
+        with self.assertRaisesRegex(ValueError, 'outside the client source'):
+            state.install_client_game(source / 'game' / 'copy')
+
+        (source / 'tools').mkdir()
+        (source / 'tools' / 'build_client_installer.py').write_text('', encoding='utf-8')
+        with mock.patch('cube_client.launcher.subprocess.run',
+                        return_value=SimpleNamespace(returncode=2, stdout='',
+                                                     stderr='The Windows installer needs Windows and Inno Setup 6.')):
+            with self.assertRaisesRegex(RuntimeError, 'needs Windows'):
+                state.build_installer()
+        setup_path = state.installer_dir() / 'TheCubeClient-Setup.exe'
+
+        def fake_run(*args, **kwargs):
+            setup_path.write_bytes(b'MZ')
+            return SimpleNamespace(returncode=0, stdout='', stderr='')
+
+        with mock.patch('cube_client.launcher.subprocess.run', side_effect=fake_run):
+            self.assertEqual(state.build_installer(), setup_path)
+        self.assertEqual(state.setup_path(), setup_path)
+        with mock.patch('cube_client.launcher.open_folder', return_value=True) as opened:
+            self.assertEqual(state.open_installer_folder(), state.installer_dir())
+            opened.assert_called_once()
+        with mock.patch.object(state, 'build_installer', side_effect=RuntimeError('boom')):
+            self.assertTrue(state.start_build_installer())
+            thread = state._installer_thread
+            if thread is not None:
+                thread.join(timeout=5)
+        self.assertFalse(state.installer_busy)
+        self.assertIn('boom', state.installer_error)
+
+    def test_launcher_mods_and_studios_pages_render_and_click(self):
+        from cube_client.launcher import LauncherState
+        from cube_client.launcher_ui import LauncherUI
+        base = Path(self.temp.name)
+        self._fake_game(base)
+        state = LauncherState(root=base, data_dir=base / 'launcher-data')
+        screen = self.pygame.Surface((1100, 720)).convert()
+        launcher = LauncherUI(state, screen)
+        mods_nav = next(rect for rect, page, _action in launcher.nav_rects() if page == 'Mods')
+        launcher.handle_click(mods_nav.center)
+        self.assertEqual(launcher.page, 'Mods')
+        launcher.render()
+        self.assertGreater(len(set(self.pygame.image.tostring(screen, 'RGB')[::997])), 20, 'Mods empty')
+        state.mod_catalog = [
+            {'slug': f'mod-{index}', 'name': f'Mod {index}', 'description': 'Test add-on.', 'version': '1.0.0',
+             'author': 'nuttyinc578', 'file': f'mod_{index}.py',
+             'path': f'addons/packages/mod-{index}/1-0-0/mod_{index}.py',
+             'sha256': f'{index:064x}', 'size': 12, 'url': 'https://github.com/x',
+             'raw_url': 'https://raw.githubusercontent.com/x'}
+            for index in range(1, 6)
+        ]
+        state.selected_mod = 'mod-1'
+        launcher.render()
+        self.assertGreater(len(set(self.pygame.image.tostring(screen, 'RGB')[::997])), 20, 'Mods list')
+        row = next(rect for rect, action in launcher.controls() if action == 'select-mod:mod-3')
+        launcher.handle_click(row.center)
+        self.assertEqual(state.selected_mod, 'mod-3')
+        next_page = next(rect for rect, action in launcher.controls() if action == 'mods-next')
+        launcher.handle_click(next_page.center)
+        self.assertEqual(launcher.mod_offset, 1)
+        with mock.patch.object(state, 'start_refresh_mods', return_value=True) as refresh:
+            launcher.handle_click(next(rect for rect, action in launcher.controls() if action == 'refresh-mods').center)
+            refresh.assert_called_once()
+        with mock.patch.object(state, 'start_install_mod', return_value=True) as install:
+            launcher.handle_click(next(rect for rect, action in launcher.controls() if action == 'mods-install').center)
+            install.assert_called_once_with('mod-3')
+        with mock.patch.object(state, 'open_link') as link:
+            launcher.handle_click(next(rect for rect, action in launcher.controls() if action == 'link:loader').center)
+            link.assert_called_once_with('link:loader')
+
+        studios_nav = next(rect for rect, page, _action in launcher.nav_rects() if page == 'Studios')
+        launcher.handle_click(studios_nav.center)
+        self.assertEqual(launcher.page, 'Studios')
+        launcher.render()
+        self.assertGreater(len(set(self.pygame.image.tostring(screen, 'RGB')[::997])), 20, 'Studios')
+        toggle = next(rect for rect, action in launcher.controls() if action == 'toggle:optimizer')
+        launcher.handle_click(toggle.center)
+        self.assertTrue(state.client_settings['optimizer'])
+        with mock.patch.object(state, 'install_client_game', return_value={}) as install_game:
+            launcher.handle_click(next(rect for rect, action in launcher.controls() if action == 'install-game').center)
+            install_game.assert_called_once()
+        with mock.patch.object(state, 'start_build_installer', return_value=True) as build:
+            launcher.handle_click(next(rect for rect, action in launcher.controls()
+                                       if action == 'build-installer').center)
+            build.assert_called_once()
+        with mock.patch.object(state, 'open_installer_folder') as opened:
+            launcher.handle_click(next(rect for rect, action in launcher.controls()
+                                       if action == 'open-installer').center)
+            opened.assert_called_once()
+
+    def test_windows_installer_staging_builds_complete_payload(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('build_client_installer',
+                                                      ROOT / 'tools' / 'build_client_installer.py')
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        out = Path(self.temp.name) / 'installer-out'
+        with mock.patch.object(module, 'make_wizard_images'):
+            self.assertEqual(module.main(['--stage-only', '--output-dir', str(out)]), 0)
+        payload = out / 'payload'
+        for name in ('the_cube_client.py', 'cube_client_launcher.py', 'requirements.txt', 'README.md',
+                     'Launch The Cube Client.cmd', 'cube_client/__init__.py', 'licenses/The-Cube-Beta-LICENSE.txt',
+                     'game/the_cube_beta_summer.py', 'game/cube_core.py'):
+            self.assertTrue((payload / name).is_file(), name)
+        for unwanted in ('game/userdata', 'game/backup', 'game/backups'):
+            self.assertFalse((payload / unwanted).exists(), unwanted)
+        self.assertNotIn('__pycache__', {path.name for path in payload.rglob('*')})
+        self.assertIn('cube_client_launcher.py',
+                      (payload / 'Launch The Cube Client.cmd').read_text(encoding='utf-8'))
+        module.make_wizard_images(payload)
+        self.assertEqual((payload / 'wizard.bmp').read_bytes()[:2], b'BM')
+        self.assertEqual((payload / 'wizard-small.bmp').read_bytes()[:2], b'BM')
+        with mock.patch.object(module.os, 'name', 'posix'):
+            self.assertEqual(module.main(['--output-dir', str(out)]), 2)
+        self.assertEqual(module.main(['--stage-only', '--output-dir', str(ROOT / 'game' / 'bad')]), 2)
+        self.assertFalse((ROOT / 'game' / 'bad').exists())
 
 
 if __name__ == '__main__':

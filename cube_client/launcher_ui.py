@@ -13,9 +13,11 @@ from .launcher import LauncherState
 from .theme import (ACCENTS, BG_BOTTOM, CARD, CARD_HOVER, DANGER, DIM, LINE, MUTED, PANEL, PANEL_SOFT,
                     TEXT, WARNING, accent, mix, secondary, tint)
 
-PAGES = ('Home', 'Downloads', 'Settings', 'About')
-NAV_ACTIONS = ('page:Home', 'page:Downloads', 'page:Settings', 'page:About')
+PAGES = ('Home', 'Mods', 'Studios', 'Downloads', 'Settings', 'About')
+NAV_ACTIONS = ('page:Home', 'page:Mods', 'page:Studios', 'page:Downloads', 'page:Settings', 'page:About')
+NAV_LABELS = {'Mods': 'Custom mods', 'Studios': 'Studios v2'}
 RELEASES_PER_PAGE = 4
+MODS_PER_PAGE = 4
 FIX_LINES = (
     'Correct HUD and settings glyphs, with no garbled bullet characters.',
     'Cross-platform add-ons folder opener for Linux and macOS.',
@@ -34,6 +36,7 @@ class LauncherUI:
         self.pending_reset = False
         self.message = ''
         self.release_offset = 0
+        self.mod_offset = 0
         if screen is None:
             if not pygame.get_init():
                 pygame.init()
@@ -74,6 +77,26 @@ class LauncherUI:
                 rect = pygame.Rect(x + index * (card_width + gap), 434, card_width, 106)
                 if action != 'none':
                     controls.append((rect, action))
+        elif self.page == 'Mods':
+            catalog = self.state.mod_catalog
+            _start, visible = self.mod_window()
+            for row, mod in enumerate(visible):
+                controls.append((self.mod_row_rect(row), 'select-mod:' + mod['slug']))
+            if len(catalog) > MODS_PER_PAGE:
+                prev_rect, next_rect = self.pager_rects()
+                controls.append((prev_rect, 'mods-prev'))
+                controls.append((next_rect, 'mods-next'))
+            controls.append((pygame.Rect(x + 16, 544, 170, 40), 'refresh-mods'))
+            controls.append((pygame.Rect(x + 196, 544, 236, 40), 'mods-install'))
+            controls.append((pygame.Rect(x + 442, 544, 220, 40), 'link:loader'))
+        elif self.page == 'Studios':
+            optimizer, install, installer = self.studio_cards()
+            controls.append((pygame.Rect(optimizer.x + 20, optimizer.y + 132, 200, 40), 'toggle:optimizer'))
+            controls.append((pygame.Rect(install.x + 20, install.y + 132, 180, 40), 'install-game'))
+            controls.append((pygame.Rect(install.x + 212, install.y + 132, install.width - 232, 40), 'use-installed'))
+            controls.append((pygame.Rect(installer.x + 20, installer.y + 132, 200, 40), 'build-installer'))
+            controls.append((pygame.Rect(installer.x + 232, installer.y + 132, 210, 40), 'open-installer'))
+            controls.append((pygame.Rect(installer.x + 454, installer.y + 132, 240, 40), 'link:loader'))
         elif self.page == 'Downloads':
             catalog = self.state.release_catalog
             _start, visible = self.release_window()
@@ -109,6 +132,25 @@ class LauncherUI:
     def pager_rects(self):
         return pygame.Rect(302, 406, 110, 30), pygame.Rect(422, 406, 110, 30)
 
+    def mod_window(self):
+        catalog = self.state.mod_catalog
+        maximum = max(0, len(catalog) - MODS_PER_PAGE)
+        start = max(0, min(self.mod_offset, maximum))
+        return start, catalog[start:start + MODS_PER_PAGE]
+
+    def mod_row_rect(self, row: int) -> pygame.Rect:
+        width = self.screen.get_width() - 306
+        return pygame.Rect(282 + 12, 210 + row * 44, width - 24, 40)
+
+    def studio_cards(self):
+        width = self.screen.get_width()
+        x, cw = 282, width - 306
+        half = (cw - 12) // 2
+        optimizer = pygame.Rect(x, 160, half, 188)
+        install = pygame.Rect(x + half + 12, 160, cw - half - 12, 188)
+        installer = pygame.Rect(x, 360, cw, 188)
+        return optimizer, install, installer
+
     # ------------------------------------------------------------------ actions
     def handle_click(self, pos) -> None:
         if self.page != 'Settings':
@@ -130,6 +172,54 @@ class LauncherUI:
                 maximum = max(0, len(catalog) - RELEASES_PER_PAGE)
                 step = RELEASES_PER_PAGE
                 self.release_offset = max(0, min(maximum, self.release_offset + (step if action == 'releases-next' else -step)))
+            elif action.startswith('select-mod:'):
+                if not self.state.mod_busy:
+                    self.state.select_mod(action.split(':', 1)[1])
+                    self.message = ''
+            elif action in ('mods-prev', 'mods-next'):
+                catalog = self.state.mod_catalog
+                maximum = max(0, len(catalog) - MODS_PER_PAGE)
+                step = MODS_PER_PAGE
+                self.mod_offset = max(0, min(maximum, self.mod_offset + (step if action == 'mods-next' else -step)))
+            elif action == 'refresh-mods':
+                if self.state.mod_busy:
+                    self.message = 'A NuttyMod Loader task is already running.'
+                    self.state.status = self.message
+                else:
+                    self.message = ''
+                    self.mod_offset = 0
+                    self.state.start_refresh_mods()
+            elif action == 'mods-install':
+                if self.state.mod_busy:
+                    self.message = 'A NuttyMod Loader task is already running.'
+                    self.state.status = self.message
+                elif not self.state.selected_mod or self.state.mod_for(self.state.selected_mod) is None:
+                    self.message = 'Press Refresh list first, then choose a NuttyMod Loader add-on.'
+                    self.state.status = self.message
+                elif self.state.installed_mod(self.state.selected_mod):
+                    self.state.remove_mod(self.state.selected_mod)
+                else:
+                    self.message = ''
+                    self.state.start_install_mod(self.state.selected_mod)
+            elif action == 'install-game':
+                try:
+                    self.state.install_client_game()
+                except Exception as exc:
+                    self.message = str(exc)
+                    self.state.status = self.message
+                else:
+                    self.message = ''
+            elif action == 'use-installed':
+                self.state.use_installed_game()
+            elif action == 'build-installer':
+                if self.state.installer_busy:
+                    self.message = 'The installer build is already running.'
+                    self.state.status = self.message
+                else:
+                    self.message = ''
+                    self.state.start_build_installer()
+            elif action == 'open-installer':
+                self.state.open_installer_folder()
             elif action == 'refresh-releases':
                 if self.state.release_busy:
                     self.message = 'An official download task is already running.'
@@ -255,6 +345,10 @@ class LauncherUI:
         mouse = pygame.mouse.get_pos()
         if self.page == 'Home':
             self._draw_home(screen, width, height, primary, second, mouse)
+        elif self.page == 'Mods':
+            self._draw_mods(screen, width, height, primary, second, mouse)
+        elif self.page == 'Studios':
+            self._draw_studios(screen, width, height, primary, second, mouse)
         elif self.page == 'Downloads':
             self._draw_downloads(screen, width, height, primary, second, mouse)
         elif self.page == 'Settings':
@@ -290,12 +384,13 @@ class LauncherUI:
             if selected:
                 pygame.draw.rect(screen, primary, rect, border_radius=11)
                 pygame.draw.circle(screen, (10, 16, 27), (rect.x + 17, rect.centery), 3)
-                ui.text(screen, page, (rect.x + 30, rect.centery), 15, (10, 16, 27), True, anchor='midleft')
+                ui.text(screen, NAV_LABELS.get(page, page), (rect.x + 30, rect.centery), 15, (10, 16, 27), True,
+                        anchor='midleft')
             else:
                 if hovered:
                     pygame.draw.rect(screen, CARD, rect, border_radius=11)
-                ui.text(screen, page, (rect.x + 30, rect.centery), 15, TEXT if hovered else MUTED, hovered,
-                        anchor='midleft')
+                ui.text(screen, NAV_LABELS.get(page, page), (rect.x + 30, rect.centery), 15, TEXT if hovered else MUTED,
+                        hovered, anchor='midleft')
         bottom = bar.bottom
         ui.text(screen, 'LAUNCHER STATUS', (bar.x + 20, bottom - 106), 9, MUTED, True)
         ready = self.state.game_ready()
@@ -376,6 +471,192 @@ class LauncherUI:
         ui.text(screen, hint, (status.x + 18, status.y + 62), 12, MUTED, width=status.width - 36)
         ui.text(screen, 'Local profile only. No account, no telemetry, no uploads.', (status.x + 18, status.y + 84), 11,
                 DIM, width=status.width - 36)
+
+    def _draw_mods(self, screen, width, height, primary, second, mouse) -> None:
+        state = self.state
+        x, cw = 282, width - 306
+        ui.text(screen, 'NUTTYMOD LOADER  /  COMMUNITY ADD-ONS', (x, 42), 11, primary, True)
+        ui.text(screen, 'Custom mods', (x - 2, 62), 44, TEXT, True)
+        ui.text(screen, 'Add-ons from the NuttyMod Loader catalog on GitHub. Only single .py or .rb files are accepted.',
+                (x, 130), 14, MUTED, width=cw)
+
+        catalog = state.mod_catalog
+        controls = {action: rect for rect, action in self.controls()}
+        busy = state.mod_busy
+        selected = state.mod_for(state.selected_mod)
+        installed = bool(state.installed_mod(state.selected_mod)) if selected else False
+
+        listing = pygame.Rect(x, 160, cw, 296)
+        ui.panel(screen, listing, fill=PANEL, border=LINE, radius=20)
+        ui.text(screen, 'NUTTYMOD LOADER ADD-ONS', (listing.x + 20, listing.y + 14), 10, primary, True)
+        ui.text(screen, 'Sourced from github.com/nuttyinc065/nuttymod-loader-the-cube-beta',
+                (listing.right - 20, listing.y + 14), 10, MUTED, anchor='topright')
+        if not catalog:
+            ui.text(screen, 'No add-ons loaded yet.', (listing.x + 20, listing.y + 66), 20, TEXT, True)
+            ui.paragraph(screen, 'Press Refresh list to fetch the NuttyMod Loader catalog from GitHub. The launcher '
+                                'needs the internet only for this optional list.',
+                         pygame.Rect(listing.x + 20, listing.y + 102, listing.width - 40, 100), 13, MUTED)
+        else:
+            start, visible = self.mod_window()
+            for row, mod in enumerate(visible):
+                rect = self.mod_row_rect(row)
+                chosen = mod['slug'] == state.selected_mod
+                hovered = rect.collidepoint(mouse)
+                fill = mix(PANEL, primary, 0.14) if chosen else (CARD_HOVER if hovered else PANEL_SOFT)
+                border = primary if chosen else (tint(primary, 0.9) if hovered else LINE)
+                ui.panel(screen, rect, fill=fill, border=border, radius=12, shadow=False)
+                pygame.draw.circle(screen, primary if chosen else DIM, (rect.x + 16, rect.centery), 4)
+                ui.text(screen, mod['name'], (rect.x + 30, rect.centery), 14,
+                        TEXT if chosen else mix(TEXT, MUTED, 0.25), True, anchor='midleft', width=215)
+                ui.text(screen, 'v' + mod['version'], (rect.x + 252, rect.centery), 11, MUTED, anchor='midleft')
+                ui.text(screen, 'by ' + mod['author'], (rect.x + 324, rect.centery), 11, MUTED, anchor='midleft',
+                        width=180)
+                ext = mod['file'].rsplit('.', 1)[-1].upper()
+                ext_rect = pygame.Rect(rect.right - 196, rect.centery - 11, 54, 22)
+                ui.pill(screen, ext_rect, mix(CARD, primary, 0.14), mix(LINE, primary, 0.3))
+                ui.text(screen, ext, ext_rect.center, 8, primary, True, anchor='center')
+                if state.installed_mod(mod['slug']) is not None:
+                    saved_rect = pygame.Rect(rect.right - 132, rect.centery - 12, 120, 24)
+                    ui.pill(screen, saved_rect, mix(PANEL, primary, 0.22), mix(LINE, primary, 0.48))
+                    ui.text(screen, 'INSTALLED', saved_rect.center, 8, primary, True, anchor='center')
+            if len(catalog) > MODS_PER_PAGE:
+                prev_rect, next_rect = self.pager_rects()
+                last = start + len(visible)
+                ui.button(screen, prev_rect, 'Previous', primary,
+                          hovered=start > 0 and prev_rect.collidepoint(mouse), disabled=start == 0, size=12)
+                ui.button(screen, next_rect, 'Next', primary,
+                          hovered=last < len(catalog) and next_rect.collidepoint(mouse),
+                          disabled=last >= len(catalog), size=12)
+                ui.text(screen, f'Showing {start + 1}-{last} of {len(catalog)}',
+                        (x + 255, prev_rect.centery), 11, MUTED, anchor='midleft')
+
+        action_panel = pygame.Rect(x, 468, cw, 132)
+        ui.panel(screen, action_panel, fill=PANEL, border=LINE, radius=18)
+        if selected:
+            ui.text(screen, 'SELECTED ADD-ON', (action_panel.x + 20, action_panel.y + 12), 9, MUTED, True)
+            ui.text(screen, f"{selected['name']}  v{selected['version']}", (action_panel.x + 20, action_panel.y + 26),
+                    20, TEXT, True, width=action_panel.width - 40)
+            detail = f"by {selected['author']}  •  {selected['file']}  •  SHA-256 {selected['sha256'][:16]}..."
+            ui.text(screen, detail, (action_panel.right - 20, action_panel.y + 38), 11, MUTED, anchor='topright')
+            if selected.get('description'):
+                ui.text(screen, selected['description'], (action_panel.x + 20, action_panel.y + 56), 11, MUTED,
+                        width=action_panel.width - 40)
+            note = ('Installed in the game add-ons folder. Open the Add-on Dock in game to use it.' if installed else
+                    'Not installed yet. The launcher checks the SHA-256 of the downloaded file.')
+            ui.text(screen, note, (action_panel.x + 20, action_panel.y + 78), 11, primary if installed else MUTED)
+        else:
+            ui.text(screen, 'SELECT AN ADD-ON', (action_panel.x + 20, action_panel.y + 12), 9, MUTED, True)
+            ui.text(screen, 'Refresh the list to begin.', (action_panel.x + 20, action_panel.y + 30), 17, TEXT, True)
+            ui.text(screen, 'Catalog add-ons are optional. Nothing changes until you choose Install add-on.',
+                    (action_panel.x + 20, action_panel.y + 55), 11, MUTED)
+        refresh_rect = controls['refresh-mods']
+        install_rect = controls['mods-install']
+        link_rect = controls['link:loader']
+        refresh_label = 'Refreshing...' if busy and state.mod_action == 'refresh' else 'Refresh list'
+        if busy and state.mod_action == 'install':
+            install_label = 'Installing...'
+        elif installed:
+            install_label = 'Remove add-on'
+        else:
+            install_label = 'Install add-on'
+        ui.button(screen, refresh_rect, refresh_label, primary, hovered=refresh_rect.collidepoint(mouse),
+                  disabled=busy, size=13)
+        ui.button(screen, install_rect, install_label, primary, primary=not installed,
+                  hovered=install_rect.collidepoint(mouse), disabled=busy or selected is None,
+                  size=14)
+        ui.button(screen, link_rect, 'NuttyMod Loader', primary, hovered=link_rect.collidepoint(mouse), size=14)
+
+        status = pygame.Rect(x, 610, cw, 74)
+        ui.panel(screen, status, fill=PANEL_SOFT, border=LINE, radius=16, shadow=False)
+        ui.text(screen, 'ADD-ON STATUS', (status.x + 18, status.y + 10), 9, MUTED, True)
+        ui.text(screen, state.status, (status.x + 18, status.y + 25), 13, TEXT, True, width=status.width - 36)
+        if busy and state.mod_progress:
+            note, note_color = state.mod_progress, primary
+        else:
+            note = 'Add-ons run code on your computer. Only install add-ons from creators you trust.'
+            note_color = MUTED
+        ui.text(screen, note, (status.x + 18, status.y + 50), 11, note_color, width=status.width - 36)
+
+    def _draw_studios(self, screen, width, height, primary, second, mouse) -> None:
+        state = self.state
+        x, cw = 282, width - 306
+        ui.text(screen, 'NUTTYMOD STUDIOS  /  VERSION 2', (x, 42), 11, primary, True)
+        ui.text(screen, 'NuttyMod Studios v2', (x - 2, 62), 44, TEXT, True)
+        ui.text(screen, 'One hub for the NuttyMod optimizer, the client game installer and The Cube Client Windows setup.',
+                (x, 130), 14, MUTED, width=cw)
+
+        controls = {action: rect for rect, action in self.controls()}
+        optimizer, install, installer = self.studio_cards()
+        optimizer_on = bool(state.client_settings.get('optimizer'))
+        installed_meta = state.client_install()
+        setup = state.setup_path()
+
+        # NuttyMod Optimizer
+        ui.panel(screen, optimizer, fill=PANEL, border=LINE, radius=18)
+        ui.text(screen, 'NUTTYMOD OPTIMIZER', (optimizer.x + 18, optimizer.y + 14), 9, primary, True)
+        ui.text(screen, 'Cube Optimizer', (optimizer.x + 18, optimizer.y + 30), 20, TEXT, True)
+        ui.text(screen, 'ON' if optimizer_on else 'OFF', (optimizer.right - 18, optimizer.y + 30), 16,
+                primary if optimizer_on else MUTED, True, anchor='topright')
+        ui.paragraph(screen, 'Force Fast CPE: 12 iterations, 800 particles and 120 Hz in solo play. '
+                             'It restores the engine state when you turn it off.',
+                     pygame.Rect(optimizer.x + 18, optimizer.y + 64, optimizer.width - 36, 56), 11, MUTED)
+        button = controls['toggle:optimizer']
+        ui.button(screen, button, 'Turn Optimizer OFF' if optimizer_on else 'Turn Optimizer ON', primary,
+                  primary=not optimizer_on, hovered=button.collidepoint(mouse), size=13)
+
+        # Client game installation
+        ui.panel(screen, install, fill=PANEL, border=LINE, radius=18)
+        ui.text(screen, 'CLIENT GAME INSTALL', (install.x + 18, install.y + 14), 9, primary, True)
+        ui.text(screen, 'Install game', (install.x + 18, install.y + 30), 20, TEXT, True)
+        ui.paragraph(screen, 'Copies the client and the bundled game to a separate folder. The launcher then uses '
+                             'that copy for Play.',
+                     pygame.Rect(install.x + 18, install.y + 64, install.width - 36, 40), 11, MUTED)
+        where = installed_meta['path'] if installed_meta else 'Not installed yet.'
+        ui.text(screen, where, (install.x + 18, install.y + 108), 10, primary if installed_meta else MUTED,
+                width=install.width - 36)
+        install_button = controls['install-game']
+        use_button = controls['use-installed']
+        ui.button(screen, install_button, 'Reinstall game' if installed_meta else 'Install game', primary,
+                  primary=not installed_meta, hovered=install_button.collidepoint(mouse), size=13)
+        ui.button(screen, use_button, 'Use installed copy', primary,
+                  hovered=use_button.collidepoint(mouse), disabled=installed_meta is None, size=13)
+
+        # The Cube Client Windows installer
+        ui.panel(screen, installer, fill=PANEL, border=LINE, radius=18)
+        ui.text(screen, 'THE CUBE CLIENT SETUP  /  WINDOWS INSTALLER', (installer.x + 18, installer.y + 14), 9, primary,
+                True)
+        ui.text(screen, 'Build The Cube Client setup', (installer.x + 18, installer.y + 30), 20, TEXT, True)
+        ui.paragraph(screen, 'Creates TheCubeClient-Setup.exe with Inno Setup 6: the client, the bundled game, '
+                             'Start Menu shortcuts and an uninstaller.',
+                     pygame.Rect(installer.x + 18, installer.y + 64, installer.width - 36, 36), 11, MUTED)
+        if setup is not None:
+            setup_note, setup_color = f'Setup ready: {setup}', primary
+        elif state.installer_busy:
+            setup_note, setup_color = 'Building the Windows installer...', primary
+        elif state.installer_error:
+            setup_note, setup_color = state.installer_error, DANGER
+        else:
+            setup_note, setup_color = ('Not built yet. Building needs Windows and Inno Setup 6.', MUTED)
+        ui.text(screen, setup_note, (installer.x + 18, installer.y + 102), 10, setup_color,
+                width=installer.width - 36)
+        build_button = controls['build-installer']
+        folder_button = controls['open-installer']
+        link_button = controls['link:loader']
+        ui.button(screen, build_button, 'Building...' if state.installer_busy else 'Build installer', primary,
+                  primary=True, hovered=build_button.collidepoint(mouse), disabled=state.installer_busy, size=13)
+        ui.button(screen, folder_button, 'Open folder', primary, hovered=folder_button.collidepoint(mouse), size=13)
+        ui.button(screen, link_button, 'NuttyMod Loader', primary, hovered=link_button.collidepoint(mouse),
+                  size=13)
+
+        status = pygame.Rect(x, 564, cw, 116)
+        ui.panel(screen, status, fill=PANEL_SOFT, border=LINE, radius=16, shadow=False)
+        ui.text(screen, 'STUDIOS STATUS', (status.x + 18, status.y + 12), 9, MUTED, True)
+        ui.text(screen, state.status, (status.x + 18, status.y + 30), 14, TEXT, True, width=status.width - 36)
+        ui.text(screen, 'The optimizer switch here is the same setting as the F8 menu in game. The installer and the '
+                        'game install are optional.',
+                (status.x + 18, status.y + 62), 11, MUTED, width=status.width - 36)
+        ui.text(screen, 'The Cube Client is an independent project, not an official Nuttyinc release.',
+                (status.x + 18, status.y + 88), 11, DIM, width=status.width - 36)
 
     def _draw_downloads(self, screen, width, height, primary, second, mouse) -> None:
         state = self.state

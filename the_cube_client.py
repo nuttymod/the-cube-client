@@ -33,7 +33,8 @@ def main(argv=None) -> int:
                         help='Path to a complete The Cube Beta source folder (default: bundled game/).')
     args = parser.parse_args(argv)
     game_dir, settings = _prepare(args.game_dir)
-    import pygame
+    from cube_client import require_pygame
+    pygame = require_pygame()
     import the_cube_beta_summer as game
     from cpeloader_ui import LoaderReset
     from cube_client.client import CubeClient

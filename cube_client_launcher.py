@@ -20,13 +20,14 @@ def main(argv=None) -> int:
         os.environ.setdefault('SDL_VIDEODRIVER', 'dummy')
         os.environ.setdefault('SDL_AUDIODRIVER', 'dummy')
         os.environ.setdefault('PYGAME_HIDE_SUPPORT_PROMPT', '1')
+    from cube_client import require_pygame
     from cube_client.launcher import LauncherState
     state = LauncherState(root=ROOT, data_dir=args.data_dir)
     if args.game_dir and not state.set_game_dir(args.game_dir):
         print(state.status, file=sys.stderr)
         return 2
+    pygame = require_pygame()
     if args.self_test:
-        import pygame
         from cube_client.launcher_ui import LauncherUI
         pygame.init()
         display = pygame.display.set_mode((1100, 720))

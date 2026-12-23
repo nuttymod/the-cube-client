@@ -10,12 +10,38 @@ All new client, menu, HUD and launcher code is written in Python. The bundled up
 
 ## Run it
 
-Requirements: Python 3.11 or newer (tested on 3.12.3), Pygame, Pymunk. The bundled game source is in `game/`, so no download is needed.
+Requirements: Python 3.11 or newer (tested on 3.12.3), pygame-ce (Pygame Community Edition) 2.5.8, Pymunk. The bundled game source is in `game/`, so no game download is needed. The Cube Beta nightly runs on pygame-ce, so do not install the original `pygame` package in the same Python.
 
 ```bash
 python -m pip install -r requirements.txt
 python cube_client_launcher.py
 ```
+
+If `pygame` is missing, install pygame-ce directly:
+
+```bash
+python -m pip install pygame-ce==2.5.8
+```
+
+If the original `pygame` package is installed, remove it first, because it conflicts with pygame-ce:
+
+```bash
+python -m pip uninstall -y pygame
+python -m pip install -r requirements.txt
+```
+
+### Linux
+
+Use `python3`. If your system Python is marked as externally managed (Debian, Ubuntu, Fedora), `pip` refuses to install packages into it. Use a virtual environment instead:
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+python the_cube_client.py
+```
+
+Run `source .venv/bin/activate` again each time you open a new terminal. To remove the original pygame from the environment first, run `python -m pip uninstall -y pygame`. The pygame-ce wheels include the SDL libraries, so no extra system packages are needed.
 
 Or start the client directly and skip the launcher:
 
@@ -36,7 +62,9 @@ On first launch, read the MIT Licence and continue once. The client remembers th
 - **Cube Optimizer:** a solo-session switch that forces Fast CPE, caps the solver at 12 iterations, limits particles to 800 and keeps physics at 120 Hz. It lowers the manual limits when you choose smaller values. It does not need Root or Root Mode. Leaving solo play or turning it off restores the engine state that existed before.
 - **NNPE mode:** a solo-session switch that turns off the optional Node CPE bridge. Physics runs fully in-process, with no bridge polling thread, cache publishing or command queue. It applies at once to the current solo world and to new worlds.
 - **Fluent HUD:** a client-branded HUD with correct bullet glyphs, an F8 badge, live FPS and session statistics, plus a crosshair and keystroke display when enabled.
-- **Fluent launcher:** a Pygame launcher with Home, Downloads, Settings and About pages. It can choose a game folder, launch the client, change the accent, and toggle the Optimizer and NNPE defaults that the F8 menu also uses.
+- **Fluent launcher:** a Pygame launcher with Home, Custom mods, Studios v2, Downloads, Settings and About pages. It can choose a game folder, launch the client, change the accent, and toggle the Optimizer and NNPE defaults that the F8 menu also uses.
+- **Custom mods (NuttyMod Loader):** a launcher page that reads the community add-on catalog from [`nuttyinc065/nuttymod-loader-the-cube-beta`](https://github.com/nuttyinc065/nuttymod-loader-the-cube-beta). It accepts only single `.py` or `.rb` add-on files, checks each file's SHA-256, installs it into the game's `addons` folder and can remove it again. Archived and compiled catalog entries are skipped.
+- **NuttyMod Studios v2:** a launcher page that combines three tools in one place — the NuttyMod (Cube) Optimizer switch, the client game install that copies the client and bundled game to a separate folder, and the builder for the Fluent Windows installer.
 - **Optional verified downloads:** the launcher can fetch official stable The Cube Beta builds from GitHub, check each file against its GitHub SHA-256 digest, install it separately and launch it on Windows. The bundled game stays the default and is never replaced.
 - **Add-on Dock:** the original Python and Ruby add-on loader, restyled, with a working folder opener on Windows, macOS and Linux.
 
@@ -110,6 +138,37 @@ Press **Refresh list** to load releases on demand. **Download & verify** checks 
 
 Official builds are unmodified, so Cube Client mods, the F8 menu, the Optimizer and NNPE do not apply to them. They also stay separate from the bundled game source. **Play** always starts The Cube Client with the selected source folder, and the bundled `game/` folder remains the default. Close any running game before you download or launch another build.
 
+## Custom mods (NuttyMod Loader)
+
+Open the **Custom mods** page in the launcher. Press **Refresh list** to fetch the catalog from `nuttyinc065/nuttymod-loader-the-cube-beta` (the launcher uses the internet only for this list and for add-on files). The page lists the catalog add-ons that are single Python (`.py`) or Ruby (`.rb`) source files. Catalog entries that point to archives or other file types are left out, because the catalog rules accept only readable `.py` and `.rb` files.
+
+**Install add-on** downloads the file, checks its SHA-256 digest, writes it into the selected game's `addons` folder and records it in `addons/.nuttymod-client-mods.json`. **Remove add-on** deletes only unmodified files that the client installed. Existing files that the client did not install are never overwritten. Open the **Add-on Dock** in game to load the installed add-ons.
+
+Add-ons run code on your computer. Only install add-ons from creators you trust.
+
+## NuttyMod Studios v2
+
+The **Studios v2** page in the launcher has three cards:
+
+- **NuttyMod Optimizer** — the same Cube Optimizer switch as the F8 menu (Fast CPE: 12 iterations, 800 particles, 120 Hz in solo play).
+- **Client game install** — **Install game** copies the client, launcher files and bundled game to `launcher_data/installed/The Cube Client` (without saves or caches) and switches the launcher to that copy. **Use installed copy** switches back to it later.
+- **The Cube Client Setup** — **Build installer** runs `tools/build_client_installer.py` and creates `TheCubeClient-Setup.exe` in `launcher_data/installer/` on Windows with Inno Setup 6. **Open folder** opens the installer folder. **NuttyMod Loader** opens the mod catalog repository.
+
+Building the Windows installer needs Windows and [Inno Setup 6](https://jrsoftware.org/isdl.php). On Linux the build stops with a clear message, and the staged payload is still ready.
+
+## Windows installer
+
+`installer/TheCubeClient.iss` is a per-user, Fluent-style Inno Setup 6 installer. It installs the client, the launcher, the bundled The Cube Beta 6.4.3-nightly.3 source, licences, Start Menu shortcuts, an optional desktop shortcut and an uninstaller. It shows the MIT Licence, checks for Python 3.11 or newer, installs `pygame-ce` and `pymunk` with `pip`, and can start the launcher at the end. A silent setup needs `/ACCEPTMIT=yes`.
+
+Build it on Windows:
+
+```powershell
+python -m pip install -r requirements.txt
+python tools/build_client_installer.py
+```
+
+The setup is written to `build/client-installer/TheCubeClient-Setup.exe`. `--stage-only` only prepares the payload folder. The GitHub workflow `.github/workflows/build-client-installer.yml` builds the setup on `windows-latest` and uploads it as an artifact. The installer is not digitally signed, so Windows may show a SmartScreen warning.
+
 ## Checks and previews
 
 ```bash
@@ -117,7 +176,7 @@ python -m unittest discover -s tests -v
 python tools/render_previews.py
 ```
 
-The 17 tests run on a temporary copy of `game/` with SDL's dummy video and audio drivers. They cover settings migration and validation, input capture, real solo gameplay with the optimizer and NNPE active, engine restore, multiplayer guards, mod actions, launcher launch/reset behaviour, all client and launcher pages, release filtering, SHA-256 mismatch rejection, unsafe ZIP paths, and keeping the bundled game as the default. `tools/render_previews.py` generates the PNGs in `preview/`.
+The 21 tests run on a temporary copy of `game/` with SDL's dummy video and audio drivers. They cover settings migration and validation, input capture, real solo gameplay with the optimizer and NNPE active, engine restore, multiplayer guards, mod actions, launcher launch/reset behaviour, all client and launcher pages, release filtering, SHA-256 mismatch rejection, unsafe ZIP paths, keeping the bundled game as the default, the NuttyMod Loader catalog (file-type filtering, SHA-256 check, install, remove and existing-file protection), the client game install, the installer build flow and the staged Windows installer payload. `tools/render_previews.py` generates the PNGs in `preview/`.
 
 These checks ran headless on Linux. A real Windows display, audio playback, the native folder picker and the Windows executable packaging path were not tested here. The downloads tests use a local fake release response and a fake Windows launch; a live GitHub download and launching an official build on Windows were not tested here. The preview images use Pygame's fallback font because Segoe UI is not installed on the build machine; Windows uses Segoe UI when it is available.
 
@@ -127,8 +186,11 @@ These checks ran headless on Linux. A real Windows display, audio playback, the 
 the_cube_client.py        client entry point
 cube_client_launcher.py   launcher entry point
 cube_client/              client, title screen, HUD, mod menu, optimizer, NNPE, launcher
+cube_client/mods.py       NuttyMod Loader catalog add-ons (fetch, verify, install, remove)
 game/                     bundled The Cube Beta 6.4.3-nightly.3 source (upstream)
 cube_client/downloads.py  optional GitHub release downloads with SHA-256 verification
+tools/build_client_installer.py  stages the payload and builds the Windows setup
+installer/TheCubeClient.iss      Fluent Inno Setup 6 Windows installer
 tools/render_previews.py  headless preview renderer
 tests/test_client.py      integration tests
 preview/                  generated screenshots
