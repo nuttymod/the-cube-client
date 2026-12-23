@@ -865,7 +865,7 @@ class ClientIntegrationTests(unittest.TestCase):
         module.make_wizard_images(payload)
         self.assertEqual((payload / 'wizard.bmp').read_bytes()[:2], b'BM')
         self.assertEqual((payload / 'wizard-small.bmp').read_bytes()[:2], b'BM')
-        with mock.patch.object(module.os, 'name', 'posix'):
+        with mock.patch.object(module, 'find_iscc', return_value=None):
             self.assertEqual(module.main(['--output-dir', str(out)]), 2)
         self.assertEqual(module.main(['--stage-only', '--output-dir', str(ROOT / 'game' / 'bad')]), 2)
         self.assertFalse((ROOT / 'game' / 'bad').exists())
