@@ -17,7 +17,7 @@ on:
       - 'requirements.txt'
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: cube-client-installer-${{ github.ref }}
@@ -59,3 +59,13 @@ jobs:
         with:
           name: TheCubeClient-Setup
           path: build/client-installer/TheCubeClient-Setup.exe
+      - name: Attach the installer to the GitHub release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          release=client-installer
+          gh release view "$release" >/dev/null 2>&1 || \
+            gh release create "$release" --title "The Cube Client Installer" \
+              --notes "Windows installer for The Cube Client. This release always holds the newest build from main."
+          gh release upload "$release" build/client-installer/TheCubeClient-Setup.exe --clobber
