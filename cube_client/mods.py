@@ -21,13 +21,15 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 
+from .downloads import atomic_json, redirected
+
 REPO = 'nuttyinc065/nuttymod-loader-the-cube-beta'
 REPO_URL = f'https://github.com/{REPO}'
 ARCHIVE_URL = f'https://codeload.github.com/{REPO}/zip/refs/heads/main'
 RAW_URL = f'https://raw.githubusercontent.com/{REPO}/main/'
 BLOB_URL = f'https://github.com/{REPO}/blob/main/'
-ALLOWED_HOSTS = {'codeload.github.com', 'raw.githubusercontent.com', 'github.com',
-                 'objects.githubusercontent.com'}
+HOSTS = {'codeload.github.com', 'raw.githubusercontent.com', 'github.com'}
+ALLOWED_HOSTS = HOSTS | {'objects.githubusercontent.com'}
 ARCHIVE_LIMIT = 64 * 1024 * 1024
 FILE_LIMIT = 2 * 1024 * 1024
 TOTAL_LIMIT = 128 * 1024 * 1024
@@ -50,8 +52,7 @@ class TrustedRedirect(urllib.request.HTTPRedirectHandler):
 def request(url):
     """Open a NuttyMod Loader GitHub HTTPS URL and refuse other hosts."""
     parsed = urlsplit(url)
-    if parsed.scheme != 'https' or parsed.hostname not in {'codeload.github.com', 'raw.githubusercontent.com',
-                                                          'github.com'}:
+    if parsed.scheme != 'https' or parsed.hostname not in HOSTS:
         raise ValueError('Only the NuttyMod Loader GitHub catalog is supported.')
     return urllib.request.build_opener(TrustedRedirect()).open(
         urllib.request.Request(url, headers={'User-Agent': 'The-Cube-Client/1.0'}), timeout=40)
@@ -93,7 +94,7 @@ def catalog_records(archive: bytes) -> list[dict]:
             total += entry.file_size
             if total > TOTAL_LIMIT:
                 raise ValueError('NuttyMod Loader archive is too large.')
-            if entry.is_dir() or entry.filename.endswith('/'):
+            if entry.is_dir():
                 continue
             if entry.flag_bits & 1 or (entry.external_attr >> 16) & 0o170000 == 0o120000:
                 raise ValueError('Unsupported NuttyMod Loader archive entry.')
@@ -120,24 +121,9 @@ def catalog_records(archive: bytes) -> list[dict]:
 
 
 def _record_from_catalog(slug: str, data, root: str, files: dict, bundle: zipfile.ZipFile):
-    if not isinstance(data, dict):
+    if not isinstance(data, dict) or not isinstance(data.get('filePath'), str):
         return None
-    name, description = data.get('name'), data.get('description')
-    version, author, file_path = data.get('version'), data.get('author'), data.get('filePath')
-    if (not isinstance(name, str) or not 1 <= len(name.strip()) <= 60
-            or not isinstance(description, str) or len(description) > 200
-            or not isinstance(version, str) or not VERSION_PATTERN.fullmatch(version)
-            or not isinstance(author, str) or not 1 <= len(author.strip()) <= 60
-            or not isinstance(file_path, str) or len(file_path) > 300 or '\\' in file_path
-            or file_path.startswith('/') or '..' in file_path.split('/')):
-        return None
-    parts = file_path.split('/')
-    if (len(parts) < 5 or parts[0] != 'addons' or parts[1] != 'packages' or parts[2] != slug
-            or parts[3] != version.replace('.', '-')):
-        return None
-    filename = parts[-1]
-    if not FILE_PATTERN.fullmatch(filename):
-        return None
+    file_path = data['filePath']
     entry = files.get(root + file_path)
     if entry is None or entry.file_size > FILE_LIMIT:
         return None
@@ -145,14 +131,17 @@ def _record_from_catalog(slug: str, data, root: str, files: dict, bundle: zipfil
         content = bundle.read(entry)
     except zipfile.BadZipFile:
         return None
-    if len(content) != entry.file_size or len(content) > FILE_LIMIT:
+    if len(content) != entry.file_size:
         return None
-    return {
-        'slug': slug, 'name': name.strip(), 'description': description.strip(), 'version': version,
-        'author': author.strip(), 'file': filename, 'path': file_path,
-        'sha256': _sha256(content), 'size': len(content),
-        'url': BLOB_URL + quote(file_path), 'raw_url': RAW_URL + quote(file_path),
-    }
+    try:
+        return validate_record({
+            'slug': slug, 'name': data.get('name'), 'description': data.get('description'),
+            'version': data.get('version'), 'author': data.get('author'),
+            'file': file_path.rsplit('/', 1)[-1], 'path': file_path,
+            'sha256': _sha256(content), 'size': len(content),
+        })
+    except ValueError:
+        return None
 
 
 def validate_record(entry) -> dict:
@@ -164,31 +153,22 @@ def validate_record(entry) -> dict:
     digest, size = entry.get('sha256'), entry.get('size')
     if not isinstance(slug, str) or not SLUG_PATTERN.fullmatch(slug):
         raise ValueError('Invalid mod slug.')
-    if (not isinstance(name, str) or not 1 <= len(name) <= 60
+    if (not isinstance(name, str) or not 1 <= len(name.strip()) <= 60
             or not isinstance(description, str) or len(description) > 200
             or not isinstance(version, str) or not VERSION_PATTERN.fullmatch(version)
-            or not isinstance(author, str) or not 1 <= len(author) <= 60):
+            or not isinstance(author, str) or not 1 <= len(author.strip()) <= 60):
         raise ValueError('Invalid mod record.')
-    if (not isinstance(filename, str) or not FILE_PATTERN.fullmatch(filename)
-            or not isinstance(path, str) or not path.startswith(f'addons/packages/{slug}/{version.replace(".", "-")}/')
-            or path.split('/')[-1] != filename or '..' in path.split('/')):
+    parts = path.split('/') if isinstance(path, str) else []
+    if (not isinstance(filename, str) or not FILE_PATTERN.fullmatch(filename) or len(parts) < 5
+            or not path.startswith(f'addons/packages/{slug}/{version.replace(".", "-")}/')
+            or parts[-1] != filename or '..' in parts or '\\' in path or len(path) > 300):
         raise ValueError('Invalid mod file path.')
     if not isinstance(digest, str) or not SHA256_PATTERN.fullmatch(digest):
         raise ValueError('Invalid mod SHA-256 digest.')
     if type(size) is not int or not 0 < size <= FILE_LIMIT:
         raise ValueError('Invalid mod size.')
-    return {**entry, 'url': BLOB_URL + quote(path), 'raw_url': RAW_URL + quote(path)}
-
-
-def _atomic_json(path: Path, value) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(path.name + '.' + uuid.uuid4().hex + '.tmp')
-    temporary.write_text(json.dumps(value, indent=2) + '\n', encoding='utf-8', newline='\n')
-    os.replace(temporary, path)
-
-
-def _redirected(path: Path) -> bool:
-    return path.is_symlink() or (hasattr(path, 'is_junction') and path.is_junction())
+    return {**entry, 'name': name.strip(), 'description': description.strip(), 'author': author.strip(),
+            'url': BLOB_URL + quote(path), 'raw_url': RAW_URL + quote(path)}
 
 
 class ModManager:
@@ -207,7 +187,7 @@ class ModManager:
         records = catalog_records(archive)
         if not records:
             raise ValueError('The NuttyMod Loader catalog has no .py or .rb add-ons.')
-        _atomic_json(self.catalog_path, records)
+        atomic_json(self.catalog_path, records)
         return records
 
     def cached(self) -> list[dict]:
@@ -228,13 +208,10 @@ class ModManager:
             return []
 
     # ---------------------------------------------------------------- manifest
-    def _manifest_path(self, addons_dir: Path) -> Path:
-        return Path(addons_dir) / MANIFEST_NAME
-
     def manifest(self, addons_dir) -> dict:
-        path = self._manifest_path(addons_dir)
+        path = Path(addons_dir) / MANIFEST_NAME
         try:
-            if _redirected(path) or not path.is_file() or path.stat().st_size > 262144:
+            if redirected(path) or not path.is_file() or path.stat().st_size > 262144:
                 return {}
             data = json.loads(path.read_text(encoding='utf-8'))
         except (OSError, ValueError, UnicodeDecodeError):
@@ -253,12 +230,11 @@ class ModManager:
         return result
 
     def _save_manifest(self, addons_dir, manifest: dict) -> None:
-        addons_dir = Path(addons_dir)
-        path = self._manifest_path(addons_dir)
-        if _redirected(path):
+        path = Path(addons_dir) / MANIFEST_NAME
+        if redirected(path):
             raise ValueError('The add-ons manifest is redirected; cancelled.')
         if manifest:
-            _atomic_json(path, manifest)
+            atomic_json(path, manifest)
         elif path.exists():
             path.unlink()
 
@@ -268,14 +244,11 @@ class ModManager:
         return {slug: entry for slug, entry in self.manifest(addons_dir).items()
                 if (addons_dir / entry['file']).is_file()}
 
-    def installed_mod(self, addons_dir, slug: str) -> dict | None:
-        return self.installed(addons_dir).get(slug)
-
     # ---------------------------------------------------------------- install
     def install(self, record: dict, addons_dir, progress=None) -> dict:
         record = validate_record(record)
         addons_dir = Path(addons_dir)
-        if _redirected(addons_dir):
+        if redirected(addons_dir):
             raise ValueError('The game add-ons folder is redirected; cancelled.')
         addons_dir.mkdir(parents=True, exist_ok=True)
         manifest = self.manifest(addons_dir)
@@ -283,7 +256,7 @@ class ModManager:
             if slug != record['slug'] and entry['file'].casefold() == record['file'].casefold():
                 raise ValueError(f"Another catalog add-on already uses the file name {record['file']}.")
         target = addons_dir / record['file']
-        if _redirected(target) or target.is_dir():
+        if redirected(target) or target.is_dir():
             raise ValueError('The add-on file is redirected; cancelled.')
         managed = manifest.get(record['slug'])
         if target.exists() and (managed is None or managed.get('file') != record['file']):
@@ -324,7 +297,7 @@ class ModManager:
         if entry is None:
             raise ValueError('This add-on is not installed by the client.')
         target = addons_dir / entry['file']
-        if _redirected(target):
+        if redirected(target):
             raise ValueError('The add-on file is redirected; cancelled.')
         if target.is_file():
             if _sha256(target.read_bytes()) != entry['sha256']:
@@ -335,5 +308,4 @@ class ModManager:
         return entry
 
 
-__all__ = ['ARCHIVE_URL', 'ModManager', 'RAW_URL', 'REPO', 'REPO_URL', 'TrustedRedirect',
-           'catalog_records', 'request', 'validate_record']
+__all__ = ['ARCHIVE_URL', 'ModManager', 'REPO', 'REPO_URL', 'catalog_records', 'request', 'validate_record']

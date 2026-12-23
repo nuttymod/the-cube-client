@@ -14,7 +14,7 @@ from .theme import (ACCENTS, BG_BOTTOM, CARD, CARD_HOVER, DANGER, DIM, LINE, MUT
                     TEXT, WARNING, accent, mix, secondary, tint)
 
 PAGES = ('Home', 'Mods', 'Studios', 'Downloads', 'Settings', 'About')
-NAV_ACTIONS = ('page:Home', 'page:Mods', 'page:Studios', 'page:Downloads', 'page:Settings', 'page:About')
+NAV_ACTIONS = tuple('page:' + page for page in PAGES)
 NAV_LABELS = {'Mods': 'Custom mods', 'Studios': 'Studios v2'}
 RELEASES_PER_PAGE = 4
 MODS_PER_PAGE = 4
@@ -79,9 +79,9 @@ class LauncherUI:
                     controls.append((rect, action))
         elif self.page == 'Mods':
             catalog = self.state.mod_catalog
-            _start, visible = self.mod_window()
+            _start, visible = self._window(catalog, self.mod_offset, MODS_PER_PAGE)
             for row, mod in enumerate(visible):
-                controls.append((self.mod_row_rect(row), 'select-mod:' + mod['slug']))
+                controls.append((self._row_rect(row), 'select-mod:' + mod['slug']))
             if len(catalog) > MODS_PER_PAGE:
                 prev_rect, next_rect = self.pager_rects()
                 controls.append((prev_rect, 'mods-prev'))
@@ -99,9 +99,9 @@ class LauncherUI:
             controls.append((pygame.Rect(installer.x + 454, installer.y + 132, 240, 40), 'link:loader'))
         elif self.page == 'Downloads':
             catalog = self.state.release_catalog
-            _start, visible = self.release_window()
+            _start, visible = self._window(catalog, self.release_offset, RELEASES_PER_PAGE)
             for row, release in enumerate(visible):
-                controls.append((self.release_row_rect(row), 'select-release:' + release['version']))
+                controls.append((self._row_rect(row), 'select-release:' + release['version']))
             if len(catalog) > RELEASES_PER_PAGE:
                 prev_rect, next_rect = self.pager_rects()
                 controls.append((prev_rect, 'releases-prev'))
@@ -119,28 +119,21 @@ class LauncherUI:
             controls.append((pygame.Rect(x + 488, 548, 200, 44), 'link:readme'))
         return controls
 
-    def release_window(self):
-        catalog = self.state.release_catalog
-        maximum = max(0, len(catalog) - RELEASES_PER_PAGE)
-        start = max(0, min(self.release_offset, maximum))
-        return start, catalog[start:start + RELEASES_PER_PAGE]
+    def _window(self, catalog, offset: int, per_page: int):
+        start = max(0, min(offset, max(0, len(catalog) - per_page)))
+        return start, catalog[start:start + per_page]
 
-    def release_row_rect(self, row: int) -> pygame.Rect:
+    def _paged_offset(self, catalog, offset: int, per_page: int, action: str) -> int:
+        maximum = max(0, len(catalog) - per_page)
+        step = per_page if action.endswith('-next') else -per_page
+        return max(0, min(maximum, offset + step))
+
+    def _row_rect(self, row: int) -> pygame.Rect:
         width = self.screen.get_width() - 306
         return pygame.Rect(282 + 12, 210 + row * 44, width - 24, 40)
 
     def pager_rects(self):
         return pygame.Rect(302, 406, 110, 30), pygame.Rect(422, 406, 110, 30)
-
-    def mod_window(self):
-        catalog = self.state.mod_catalog
-        maximum = max(0, len(catalog) - MODS_PER_PAGE)
-        start = max(0, min(self.mod_offset, maximum))
-        return start, catalog[start:start + MODS_PER_PAGE]
-
-    def mod_row_rect(self, row: int) -> pygame.Rect:
-        width = self.screen.get_width() - 306
-        return pygame.Rect(282 + 12, 210 + row * 44, width - 24, 40)
 
     def studio_cards(self):
         width = self.screen.get_width()
@@ -168,19 +161,15 @@ class LauncherUI:
                     self.state.select_release(action.split(':', 1)[1])
                     self.message = ''
             elif action in ('releases-prev', 'releases-next'):
-                catalog = self.state.release_catalog
-                maximum = max(0, len(catalog) - RELEASES_PER_PAGE)
-                step = RELEASES_PER_PAGE
-                self.release_offset = max(0, min(maximum, self.release_offset + (step if action == 'releases-next' else -step)))
+                self.release_offset = self._paged_offset(self.state.release_catalog, self.release_offset,
+                                                         RELEASES_PER_PAGE, action)
             elif action.startswith('select-mod:'):
                 if not self.state.mod_busy:
                     self.state.select_mod(action.split(':', 1)[1])
                     self.message = ''
             elif action in ('mods-prev', 'mods-next'):
-                catalog = self.state.mod_catalog
-                maximum = max(0, len(catalog) - MODS_PER_PAGE)
-                step = MODS_PER_PAGE
-                self.mod_offset = max(0, min(maximum, self.mod_offset + (step if action == 'mods-next' else -step)))
+                self.mod_offset = self._paged_offset(self.state.mod_catalog, self.mod_offset, MODS_PER_PAGE,
+                                                     action)
             elif action == 'refresh-mods':
                 if self.state.mod_busy:
                     self.message = 'A NuttyMod Loader task is already running.'
@@ -497,9 +486,9 @@ class LauncherUI:
                                 'needs the internet only for this optional list.',
                          pygame.Rect(listing.x + 20, listing.y + 102, listing.width - 40, 100), 13, MUTED)
         else:
-            start, visible = self.mod_window()
+            start, visible = self._window(catalog, self.mod_offset, MODS_PER_PAGE)
             for row, mod in enumerate(visible):
-                rect = self.mod_row_rect(row)
+                rect = self._row_rect(row)
                 chosen = mod['slug'] == state.selected_mod
                 hovered = rect.collidepoint(mouse)
                 fill = mix(PANEL, primary, 0.14) if chosen else (CARD_HOVER if hovered else PANEL_SOFT)
@@ -538,7 +527,7 @@ class LauncherUI:
                     20, TEXT, True, width=action_panel.width - 40)
             detail = f"by {selected['author']}  •  {selected['file']}  •  SHA-256 {selected['sha256'][:16]}..."
             ui.text(screen, detail, (action_panel.right - 20, action_panel.y + 38), 11, MUTED, anchor='topright')
-            if selected.get('description'):
+            if selected['description']:
                 ui.text(screen, selected['description'], (action_panel.x + 20, action_panel.y + 56), 11, MUTED,
                         width=action_panel.width - 40)
             note = ('Installed in the game add-ons folder. Open the Add-on Dock in game to use it.' if installed else
@@ -683,9 +672,9 @@ class LauncherUI:
                                 'the internet only for this optional list. The bundled game works offline.',
                          pygame.Rect(releases.x + 20, releases.y + 102, releases.width - 40, 100), 13, MUTED)
         else:
-            start, visible = self.release_window()
+            start, visible = self._window(catalog, self.release_offset, RELEASES_PER_PAGE)
             for row, release in enumerate(visible):
-                rect = self.release_row_rect(row)
+                rect = self._row_rect(row)
                 chosen = release['version'] == state.selected_release
                 hovered = rect.collidepoint(mouse)
                 fill = mix(PANEL, primary, 0.14) if chosen else (CARD_HOVER if hovered else PANEL_SOFT)

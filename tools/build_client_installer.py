@@ -16,12 +16,13 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from cube_client.launcher import (CLIENT_COPY_FILES as COPY_FILES, CLIENT_COPY_FOLDERS as COPY_FOLDERS,
+                                  GAME_SKIP_NAMES as SKIP_NAMES)
+
 SETUP_NAME = 'TheCubeClient-Setup.exe'
-COPY_FILES = ('the_cube_client.py', 'cube_client_launcher.py', 'requirements.txt', 'README.md')
-COPY_FOLDERS = ('cube_client', 'licenses', 'game')
-SKIP_NAMES = {'__pycache__', 'userdata', 'backup', 'backups', '.git', 'settings.json',
-              'cpeloader_state.json', 'cpeloader_manifest.json', '.theme_state.json',
-              'fall_music.mp3', 'halloween_music.mp3'}
 LAUNCHER_CMD = (
     '@echo off\r\n'
     'cd /d "%~dp0"\r\n'
@@ -76,28 +77,28 @@ def make_wizard_images(payload: Path) -> None:
     os.environ.setdefault('PYGAME_HIDE_SUPPORT_PROMPT', '1')
     try:
         import pygame
-
-        pygame.init()
-        from cube_client import ui
-
-        surface = ui.gradient((164, 314), DARK, (22, 33, 52))
-        glow = pygame.Surface((164, 314), pygame.SRCALPHA)
-        for radius, alpha in ((150, 8), (105, 12), (62, 18)):
-            pygame.draw.circle(glow, (*ACCENT, alpha), (120, 112), radius)
-        surface.blit(glow, (0, 0))
-        ui.draw_cube(surface, (82, 112), 30, ACCENT, (96, 165, 250), 0.35, glow=False, float_amp=0)
-        ui.text(surface, 'THE CUBE', (82, 196), 15, (240, 246, 255), True, anchor='center')
-        ui.text(surface, 'CLIENT', (82, 214), 11, ACCENT, True, anchor='center')
-        ui.text(surface, 'FLUENT SETUP', (82, 284), 8, (148, 163, 184), True, anchor='center')
-        pygame.image.save(surface, str(payload / 'wizard.bmp'))
-        small = pygame.Surface((55, 55))
-        small.fill(DARK)
-        ui.draw_cube(small, (27, 29), 11, ACCENT, (96, 165, 250), 0.35, glow=False, float_amp=0)
-        pygame.image.save(small, str(payload / 'wizard-small.bmp'))
-        pygame.quit()
-    except Exception:
+    except ImportError:
         (payload / 'wizard.bmp').write_bytes(_solid_bmp(164, 314))
         (payload / 'wizard-small.bmp').write_bytes(_solid_bmp(55, 55))
+        return
+    pygame.init()
+    pygame.display.set_mode((1, 1))
+    from cube_client import ui
+
+    surface = ui.gradient((164, 314), DARK, (22, 33, 52))
+    glow = pygame.Surface((164, 314), pygame.SRCALPHA)
+    for radius, alpha in ((150, 8), (105, 12), (62, 18)):
+        pygame.draw.circle(glow, (*ACCENT, alpha), (120, 112), radius)
+    surface.blit(glow, (0, 0))
+    ui.draw_cube(surface, (82, 112), 30, ACCENT, (96, 165, 250), 0.35, glow=False, float_amp=0)
+    ui.text(surface, 'THE CUBE', (82, 196), 15, (240, 246, 255), True, anchor='center')
+    ui.text(surface, 'CLIENT', (82, 214), 11, ACCENT, True, anchor='center')
+    ui.text(surface, 'FLUENT SETUP', (82, 284), 8, (148, 163, 184), True, anchor='center')
+    pygame.image.save(surface, str(payload / 'wizard.bmp'))
+    small = pygame.Surface((55, 55))
+    small.fill(DARK)
+    ui.draw_cube(small, (27, 29), 11, ACCENT, (96, 165, 250), 0.35, glow=False, float_amp=0)
+    pygame.image.save(small, str(payload / 'wizard-small.bmp'))
 
 
 def find_iscc() -> Path | None:

@@ -129,14 +129,11 @@ begin
     Python := FindPython();
     if Python <> '' then
     begin
-      if Exec(ExpandConstant('{cmd}'),
+      if not Exec(ExpandConstant('{cmd}'),
               '/C ' + Python + ' -m pip install --disable-pip-version-check -r "' + ExpandConstant('{app}\requirements.txt') + '"',
               ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, ExitCode) then
-      begin
-        if ExitCode <> 0 then
-          SuppressibleMsgBox('The Python packages did not install. Open a terminal in ' + ExpandConstant('{app}') + ' and run: python -m pip install -r requirements.txt', mbInformation, MB_OK, IDOK);
-      end
-      else
+        ExitCode := -1;
+      if ExitCode <> 0 then
         SuppressibleMsgBox('The Python packages were not installed. Open a terminal in ' + ExpandConstant('{app}') + ' and run: python -m pip install -r requirements.txt', mbInformation, MB_OK, IDOK);
     end;
   end;

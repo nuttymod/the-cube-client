@@ -31,7 +31,7 @@ GAME_SKIP_NAMES = {'__pycache__', 'userdata', 'backup', 'backups', '.git', 'sett
 
 
 def _ignore_copy(_folder, names):
-    return [name for name in names if name in GAME_SKIP_NAMES or name.endswith('.pyc') or name == '__pycache__']
+    return [name for name in names if name in GAME_SKIP_NAMES or name.endswith('.pyc')]
 
 
 def can_run_official_build() -> bool:
